@@ -16,43 +16,60 @@ def solve_one(n, grid, cons):
     # inequality neighbours: less[i] = cells that must be > i ; greater[i] = cells that must be < i
     less = [[] for _ in range(n * n)]
     greater = [[] for _ in range(n * n)]
+    edges = []
     for r1, c1, r2, c2 in cons:
         a, b = r1 * n + c1, r2 * n + c2
         less[a].append(b)
         greater[b].append(a)
+        edges.append((a, b))
 
     # Static value bounds from longest inequality chains (DAG longest path).
+    # Relax only along the k constraint edges, not all n*n cells, and stop
+    # as soon as a full pass over the edges changes nothing.
     lo = [1] * (n * n)
     hi = [n] * (n * n)
     for _ in range(n * n):
         changed = False
-        for a in range(n * n):
-            for b in less[a]:
-                if lo[b] < lo[a] + 1:
-                    lo[b] = lo[a] + 1; changed = True
-                if hi[a] > hi[b] - 1:
-                    hi[a] = hi[b] - 1; changed = True
+        for a, b in edges:
+            if lo[b] < lo[a] + 1:
+                lo[b] = lo[a] + 1; changed = True
+            if hi[a] > hi[b] - 1:
+                hi[a] = hi[b] - 1; changed = True
         if not changed:
             break
-    bound_mask = []
-    for i in range(n * n):
-        m = 0
-        for v in range(lo[i], hi[i] + 1):
-            m |= 1 << (v - 1)
-        bound_mask.append(m)
+    # Values lo..hi as one contiguous run of bits (empty when lo > hi,
+    # which marks the cell unsatisfiable and fails the search at once).
+    bound_mask = [
+        (((1 << (hi[i] - lo[i] + 1)) - 1) << (lo[i] - 1)) if lo[i] <= hi[i] else 0
+        for i in range(n * n)
+    ]
 
-    empties = [i for i, v in enumerate(cells) if v == 0]
+    # Most-constrained-first scan order: cells touched by more inequality
+    # constraints are likelier to be forced, so MRV finds a singleton (and
+    # stops scanning) sooner. Ties keep row-major order for determinism.
+    degree = [len(less[i]) + len(greater[i]) for i in range(n * n)]
+    empties = sorted(
+        (i for i, v in enumerate(cells) if v == 0),
+        key=lambda i: (-degree[i], i),
+    )
     cell_row = [i // n for i in range(n * n)]
     cell_col = [i % n for i in range(n * n)]
+    # below[v] = bits of values < v ; above[v] = bits of values > v.
+    # Precomputed once so candidates() is pure table lookup + AND.
+    below = [0] * (n + 2)
+    above = [0] * (n + 2)
+    for v in range(1, n + 1):
+        below[v] = (1 << (v - 1)) - 1
+        above[v] = full ^ ((1 << v) - 1)
 
     def candidates(i):
         cand = full & ~row_mask[cell_row[i]] & ~col_mask[cell_col[i]] & bound_mask[i]
         for b in less[i]:          # cells[i] < cells[b]
             if cells[b]:
-                cand &= (1 << (cells[b] - 1)) - 1
+                cand &= below[cells[b]]
         for a in greater[i]:       # cells[a] < cells[i]
             if cells[a]:
-                cand &= full ^ ((1 << cells[a]) - 1)
+                cand &= above[cells[a]]
         return cand
 
     def search(remaining):
